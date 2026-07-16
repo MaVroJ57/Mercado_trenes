@@ -260,7 +260,7 @@ def procesar_apuesta(request: Request, tren_id: str, tipo: str):
         return RedirectResponse(url="/", status_code=303)
         
     coste_apuesta = 100
-    
+    trenes_db = obtener_trenes()
     conexion = sqlite3.connect("mercado.db")
     cursor = conexion.cursor()
     cursor.execute("SELECT puntos FROM usuarios WHERE nombre = ?", (nombre_usuario,))
