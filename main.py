@@ -1,4 +1,7 @@
 import sqlite3
+import requests
+import time
+import csv
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
@@ -31,17 +34,55 @@ def iniciar_db():
 iniciar_db()
 
 # Base de datos de trenes (Sin espacios en los IDs para evitar errores en la nube)
-trenes_db = [
+trenes_db_1 = [
     {"id": "AVE-03142", "operadora": "Renfe", "pool_retraso": 1000, "pool_puntual": 1000},
     {"id": "OUIGO-06451", "operadora": "Ouigo", "pool_retraso": 3500, "pool_puntual": 500},
     {"id": "IRYO-08821", "operadora": "Iryo", "pool_retraso": 200, "pool_puntual": 1800}
 ]
 
+# Obtención de información a través de la API
+def obtener_trenes():
+    timestamp = int(time.time()) * 1000
+    url = f"https://tiempo-real.largorecorrido.renfe.com/renfe-visor/flotaLD.json?v={timestamp}"
+
+    respuesta = requests.get(url, timeout=10)
+    respuesta.raise_for_status()
+
+    datos = respuesta.json()
+    
+
+    trenes = []
+
+    for tren in datos["trenes"]:
+        trenes.append({
+            "id": tren["mat"],                     
+            "operadora": "Renfe",
+            "pool_retraso": 1000,
+            "pool_puntual": 1000,
+            "retraso": int(tren["ultRetraso"]),
+            "origen": tren["codOrigen"],
+            "destino": tren["codDestino"],
+            "latitud": tren["latitud"],
+            "longitud": tren["longitud"],
+            "hora_llegada": tren["horaLlegadaSigEst"]
+        })
+
+    return trenes
+
+# Obtención del nombre de la estación a partir del código
+ESTACIONES = {}
+
+with open("estaciones.csv", encoding="cp1252") as f:
+    reader = csv.DictReader(f, delimiter=";")
+    for fila in reader:
+        ESTACIONES[str(fila["CODIGO"])] = fila["DESCRIPCION"]
+
+
 # --- RUTA 1: PANTALLA PRINCIPAL ---
 @app.get("/", response_class=HTMLResponse)
 def leer_inicio(request: Request):
     nombre_usuario = request.cookies.get("usuario_trenes")
-    
+    trenes_db = obtener_trenes()
     if not nombre_usuario:
         return """
         <!DOCTYPE html>
@@ -81,19 +122,33 @@ def leer_inicio(request: Request):
         total_pool = tren["pool_retraso"] + tren["pool_puntual"]
         precio_retraso = tren["pool_retraso"] / total_pool
         precio_puntual = tren["pool_puntual"] / total_pool
+
+        origen = ESTACIONES.get(
+            str(tren["origen"]),
+            str(tren["origen"])
+        )
+
+        destino = ESTACIONES.get(
+            str(tren["destino"]),
+            str(tren["destino"])
+        )
         
         prob_retraso = round(precio_retraso * 100, 1)
         cuota_retraso = round(1 / precio_retraso, 2)
         cuota_puntual = round(1 / precio_puntual, 2)
         
         # Reemplazamos el guion por un espacio solo visualmente para que se vea bonito
-        nombre_bonito = tren['id'].replace("-", " ")
+        nombre_bonito = f"Tren {tren['id']} "
+
         
         tarjeta = """
         <div class="tarjeta">
             <div class="cabecera">
                 <span>""" + nombre_bonito + """ <span style="color:#9ca3af; font-size:0.9rem;">(""" + tren['operadora'] + """)</span></span>
                 <span class="prob">""" + str(prob_retraso) + """% prob. retraso</span>
+            </div>
+            <div style="color:#9ca3af; font-size:0.9rem;">
+                """ + origen + """ → """ + destino + """
             </div>
             <div class="botones">
                 <form action="/apostar" method="get" style="flex:1;">
@@ -110,6 +165,9 @@ def leer_inicio(request: Request):
                         Retraso (+15m) <span class="cuota">Paga x""" + str(cuota_retraso) + """</span>
                     </button>
                 </form>
+                <a href="https://www.google.com/maps?q=""" + str(tren["latitud"]) + "," + str(tren["longitud"]) + """" target="_blank">
+                    📍 Ver ubicación
+                </a>
             </div>
         </div>
         """
