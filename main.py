@@ -1,0 +1,275 @@
+import sqlite3
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+app = FastAPI()
+
+# 1. Iniciar Base de Datos (Ahora con 2 tablas)
+def iniciar_db():
+    conexion = sqlite3.connect("mercado.db")
+    cursor = conexion.cursor()
+    
+    # Tabla de jugadores
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS usuarios (
+            nombre TEXT PRIMARY KEY,
+            puntos INTEGER
+        )
+    """)
+    
+    # NUEVO: Tabla para guardar los tickets de apuesta
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS apuestas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            jugador TEXT,
+            tren_id TEXT,
+            tipo_apuesta TEXT,
+            cantidad INTEGER
+        )
+    """)
+    conexion.commit()
+    conexion.close()
+
+iniciar_db()
+
+# Base de datos de trenes
+trenes_db = [
+    {"id": "AVE 03142", "operadora": "Renfe", "pool_retraso": 1000, "pool_puntual": 1000},
+    {"id": "OUIGO 06451", "operadora": "Ouigo", "pool_retraso": 3500, "pool_puntual": 500},
+    {"id": "IRYO 08821", "operadora": "Iryo", "pool_retraso": 200, "pool_puntual": 1800}
+]
+
+# --- RUTA 1: PANTALLA PRINCIPAL ---
+@app.get("/", response_class=HTMLResponse)
+def leer_inicio(request: Request):
+    nombre_usuario = request.cookies.get("usuario_trenes")
+    
+    if not nombre_usuario:
+        return """
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Entrar - Mercado de Trenes</title>
+        </head>
+        <body style="background-color: #111827; color: white; font-family: Arial, sans-serif; text-align: center; padding-top: 15%;">
+            <h1 style="font-size: 2.5rem; margin-bottom: 1rem; margin-top: 0;">🚂 Mercado de Retrasos</h1>
+            <p style="color: #9ca3af; margin-bottom: 2rem;">Introduce tu nombre para recibir tus 5.000 Puntos AVE:</p>
+            <form action="/login" method="get">
+                <input type="text" name="nombre" placeholder="Ej: PasajeroCabreado" required 
+                       style="padding: 12px; border-radius: 8px; border: none; font-size: 1.1rem; outline: none;">
+                <button type="submit" 
+                        style="padding: 12px 24px; background-color: #fbbf24; border: none; border-radius: 8px; font-weight: bold; font-size: 1.1rem; cursor: pointer; margin-left: 10px;">
+                    Entrar a jugar
+                </button>
+            </form>
+        </body>
+        </html>
+        """
+
+    conexion = sqlite3.connect("mercado.db")
+    cursor = conexion.cursor()
+    cursor.execute("SELECT puntos FROM usuarios WHERE nombre = ?", (nombre_usuario,))
+    resultado = cursor.fetchone()
+    conexion.close()
+    
+    puntos_actuales = resultado[0] if resultado else 0
+
+    tarjetas_html = ""
+    oraculo_html = "" # Los botones secretos para cerrar el mercado
+    
+    for tren in trenes_db:
+        total_pool = tren["pool_retraso"] + tren["pool_puntual"]
+        precio_retraso = tren["pool_retraso"] / total_pool
+        precio_puntual = tren["pool_puntual"] / total_pool
+        
+        prob_retraso = round(precio_retraso * 100, 1)
+        cuota_retraso = round(1 / precio_retraso, 2)
+        cuota_puntual = round(1 / precio_puntual, 2)
+        
+        tarjeta = """
+        <div class="tarjeta">
+            <div class="cabecera">
+                <span>""" + tren['id'] + """ <span style="color:#9ca3af; font-size:0.9rem;">(""" + tren['operadora'] + """)</span></span>
+                <span class="prob">""" + str(prob_retraso) + """% prob. retraso</span>
+            </div>
+            <div class="botones">
+                <form action="/apostar" method="get" style="flex:1;">
+                    <input type="hidden" name="tren_id" value=\"""" + tren['id'] + """\">
+                    <input type="hidden" name="tipo" value="puntual">
+                    <button type="submit" class="btn btn-puntual">
+                        Puntual <span class="cuota">Paga x""" + str(cuota_puntual) + """</span>
+                    </button>
+                </form>
+                <form action="/apostar" method="get" style="flex:1;">
+                    <input type="hidden" name="tren_id" value=\"""" + tren['id'] + """\">
+                    <input type="hidden" name="tipo" value="retraso">
+                    <button type="submit" class="btn btn-retraso">
+                        Retraso (+15m) <span class="cuota">Paga x""" + str(cuota_retraso) + """</span>
+                    </button>
+                </form>
+            </div>
+        </div>
+        """
+        tarjetas_html += tarjeta
+        
+        # Generamos los botones del Oráculo para cada tren
+        oraculo_html += """
+        <div style="margin-bottom: 0.8rem; display: flex; gap: 0.5rem; align-items: center; background-color: #374151; padding: 10px; border-radius: 8px;">
+            <span style="color: white; width: 140px; font-weight: bold;">""" + tren['id'] + """</span>
+            <a href="/oraculo/""" + tren['id'] + """/puntual" style="background-color: #16a34a; padding: 6px 12px; border-radius: 6px; color: white; text-decoration: none; font-size: 0.85rem;">Llegó Puntual</a>
+            <a href="/oraculo/""" + tren['id'] + """/retraso" style="background-color: #dc2626; padding: 6px 12px; border-radius: 6px; color: white; text-decoration: none; font-size: 0.85rem;">Se Retrasó</a>
+        </div>
+        """
+
+    html_contenido = """
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Mercado de Trenes</title>
+        <style>
+            body { background-color: #111827; color: white; font-family: Arial, sans-serif; padding: 2rem; margin: 0; }
+            .contenedor { max-width: 600px; margin: 0 auto; }
+            .marcador { display: flex; justify-content: space-between; align-items: center; background-color: #1f2937; padding: 1rem 1.5rem; border-radius: 12px; margin-bottom: 2rem; border: 1px solid #374151; }
+            .saldo { font-size: 1.3rem; font-weight: bold; color: #fbbf24; }
+            h1 { font-size: 2.2rem; margin-bottom: 0.5rem; margin-top: 0; }
+            p.subtitulo { color: #9ca3af; margin-bottom: 2rem; margin-top: 0; font-size: 1.1rem; }
+            .tarjeta { background-color: #1f2937; padding: 1.5rem; border-radius: 12px; border: 1px solid #374151; margin-bottom: 1.5rem; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+            .cabecera { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; font-weight: bold; font-size: 1.3rem; }
+            .prob { color: #f87171; background-color: rgba(127, 29, 29, 0.4); padding: 5px 12px; border-radius: 20px; font-size: 0.9rem; }
+            .botones { display: flex; gap: 1rem; }
+            .btn { width: 100%; padding: 1rem; border-radius: 8px; border: none; cursor: pointer; font-weight: bold; color: white; font-size: 1.1rem; transition: 0.2s; }
+            .btn:hover { filter: brightness(1.2); transform: translateY(-2px); }
+            .btn:active { transform: translateY(0); }
+            .btn-puntual { background-color: #16a34a; }
+            .btn-retraso { background-color: #dc2626; }
+            .cuota { display: block; font-size: 0.85rem; font-weight: normal; margin-top: 5px; opacity: 0.9; }
+            .panel-admin { margin-top: 4rem; padding-top: 2rem; border-top: 2px dashed #4b5563; }
+        </style>
+    </head>
+    <body>
+        <div class="contenedor">
+            <div class="marcador">
+                <div>
+                    <span style="color: #9ca3af;">Jugador:</span> 
+                    <strong>@""" + nombre_usuario + """</strong>
+                </div>
+                <div class="saldo">
+                    💰 """ + str(puntos_actuales) + """ Pts
+                </div>
+            </div>
+
+            <h1>🚂 Mercado de Retrasos</h1>
+            <p class="subtitulo">Apuesta 100 puntos por clic. ¿Llegarán a tiempo?</p>
+            """ + tarjetas_html + """
+            
+            <!-- Panel del Oráculo -->
+            <div class="panel-admin">
+                <h2 style="color: #9ca3af; font-size: 1.2rem; margin-bottom: 1rem; margin-top: 0;">⚡ Panel de Resolución (Oráculo)</h2>
+                <p style="color: #6b7280; font-size: 0.9rem; margin-bottom: 1rem;">Al pulsar, se reparten los premios a los que acertaron y se reinicia el tren.</p>
+                """ + oraculo_html + """
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+    return html_contenido
+
+# --- RUTA 2: SISTEMA DE LOGIN ---
+@app.get("/login")
+def hacer_login(nombre: str):
+    conexion = sqlite3.connect("mercado.db")
+    cursor = conexion.cursor()
+    cursor.execute("INSERT OR IGNORE INTO usuarios (nombre, puntos) VALUES (?, ?)", (nombre, 5000))
+    conexion.commit()
+    conexion.close()
+    
+    respuesta = RedirectResponse(url="/", status_code=303)
+    respuesta.set_cookie(key="usuario_trenes", value=nombre)
+    return respuesta
+
+# --- RUTA 3: PROCESAR APUESTAS ---
+@app.get("/apostar")
+def procesar_apuesta(request: Request, tren_id: str, tipo: str):
+    nombre_usuario = request.cookies.get("usuario_trenes")
+    if not nombre_usuario:
+        return RedirectResponse(url="/", status_code=303)
+        
+    coste_apuesta = 100
+    
+    conexion = sqlite3.connect("mercado.db")
+    cursor = conexion.cursor()
+    cursor.execute("SELECT puntos FROM usuarios WHERE nombre = ?", (nombre_usuario,))
+    resultado = cursor.fetchone()
+    
+    if resultado:
+        puntos_actuales = resultado[0]
+        if puntos_actuales >= coste_apuesta:
+            # 1. Le quitamos los 100 puntos
+            cursor.execute("UPDATE usuarios SET puntos = puntos - ? WHERE nombre = ?", (coste_apuesta, nombre_usuario))
+            
+            # 2. NUEVO: Imprimimos el ticket y lo guardamos en la base de datos
+            cursor.execute("INSERT INTO apuestas (jugador, tren_id, tipo_apuesta, cantidad) VALUES (?, ?, ?, ?)", 
+                           (nombre_usuario, tren_id, tipo, coste_apuesta))
+            conexion.commit()
+            
+            # 3. Movemos el mercado visual
+            for tren in trenes_db:
+                if tren["id"] == tren_id:
+                    if tipo == "retraso":
+                        tren["pool_retraso"] += coste_apuesta
+                    elif tipo == "puntual":
+                        tren["pool_puntual"] += coste_apuesta
+                    break
+                
+    conexion.close()
+    return RedirectResponse(url="/", status_code=303)
+
+# --- RUTA 4: EL ORÁCULO (LA MAGIA) ---
+@app.get("/oraculo/{tren_id}/{resultado_real}")
+def resolver_mercado(tren_id: str, resultado_real: str):
+    
+    # 1. Calculamos a cuánto se pagaba la cuota final en el momento de cerrar
+    cuota_final = 1.0
+    for tren in trenes_db:
+        if tren["id"] == tren_id:
+            total_pool = tren["pool_retraso"] + tren["pool_puntual"]
+            if resultado_real == "retraso":
+                precio = tren["pool_retraso"] / total_pool
+            else:
+                precio = tren["pool_puntual"] / total_pool
+            cuota_final = round(1 / precio, 2)
+            break
+            
+    conexion = sqlite3.connect("mercado.db")
+    cursor = conexion.cursor()
+    
+    # 2. Buscamos TODOS los tickets ganadores
+    cursor.execute("SELECT jugador, cantidad FROM apuestas WHERE tren_id = ? AND tipo_apuesta = ?", (tren_id, resultado_real))
+    ganadores = cursor.fetchall()
+    
+    # 3. Repartimos el dinero a cada ganador
+    for ganador in ganadores:
+        nombre_jugador = ganador[0]
+        cantidad_apostada = ganador[1]
+        premio = int(cantidad_apostada * cuota_final)
+        
+        # Ingresamos el premio en la cuenta del jugador
+        cursor.execute("UPDATE usuarios SET puntos = puntos + ? WHERE nombre = ?", (premio, nombre_jugador))
+        
+    # 4. Destruimos los tickets de este tren porque el viaje ya ha terminado
+    cursor.execute("DELETE FROM apuestas WHERE tren_id = ?", (tren_id,))
+    conexion.commit()
+    conexion.close()
+    
+    # 5. Reiniciamos la piscina del tren con fondos base para el siguiente viaje
+    for tren in trenes_db:
+        if tren["id"] == tren_id:
+            tren["pool_retraso"] = 1000
+            tren["pool_puntual"] = 1000
+            break
+
+    return RedirectResponse(url="/", status_code=303)
